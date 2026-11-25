@@ -29,6 +29,8 @@ use cosmic_text::{Cursor, Edit, Family, Selection, SwashCache, SyntaxSystem, ViM
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::hash::Hash;
+#[cfg(all(unix, not(target_os = "redox")))]
+use std::io::IsTerminal;
 use std::{
     any::TypeId,
     collections::{HashMap, HashSet},
@@ -84,12 +86,14 @@ pub fn monospace_attrs() -> cosmic_text::Attrs<'static> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(all(unix, not(target_os = "redox")))]
-    match fork::daemon(true, true) {
-        Ok(fork::Fork::Child) => (),
-        Ok(fork::Fork::Parent(_child_pid)) => process::exit(0),
-        Err(err) => {
-            eprintln!("failed to daemonize: {:?}", err);
-            process::exit(1);
+    if std::io::stdin().is_terminal() {
+        match fork::daemon(true, true) {
+            Ok(fork::Fork::Child) => (),
+            Ok(fork::Fork::Parent(_child_pid)) => process::exit(0),
+            Err(err) => {
+                eprintln!("failed to daemonize: {:?}", err);
+                process::exit(1);
+            }
         }
     }
 
@@ -1808,6 +1812,21 @@ impl Application for App {
                 }
             }
             Message::Find(find_opt) => {
+                let mut selection_opt: Option<String> = None;
+                if let Some(Tab::Editor(tab)) = self.active_tab() {
+                    let editor = tab.editor.lock().unwrap();
+                    selection_opt = editor.copy_selection();
+                }
+
+                if let Some(selection) = selection_opt {
+                    let trimmed_selection = selection.trim_matches(['\r', '\n']);
+
+                    // only change the value if the selection is on one line
+                    if !trimmed_selection.is_empty() && !trimmed_selection.contains('\n') {
+                        self.find_search_value = trimmed_selection.to_string();
+                    }
+                }
+
                 self.find_opt = find_opt.map(|f| FindField {
                     replace: f,
                     has_focus: true,
