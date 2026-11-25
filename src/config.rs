@@ -41,8 +41,9 @@ impl Default for Config {
             find_use_regex: false,
             find_wrap_around: true,
             // WMDE: the desktop's monospace family rather than a name written into the app,
-            // and the 12 px of `monotext`.
-            font_name: cosmic::config::monospace_font().family,
+            // and 12 px, the size of the stack's monospace text style. Since COSMIC 1.12 the
+            // family lives in the theme, not in the toolkit config.
+            font_name: theme::system_preference().cosmic().mono_font.family.clone(),
             font_size: 12,
             font_size_zoom_step_mul_100: 100,
             highlight_current_line: true,
