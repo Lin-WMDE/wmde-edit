@@ -437,14 +437,16 @@ impl EditorTab {
             OpenError::Binary
         })?;
         let decoded = encoding::decode(&bytes, Some(encoding)).map_err(|_| OpenError::Binary)?;
-        let (cursor, scroll) = {
+        let (cursor, scroll, size) = {
             let editor = self.editor.lock().unwrap();
-            (
-                editor.cursor(),
-                editor.with_buffer(|buffer| buffer.scroll()),
-            )
+            let (scroll, size) = editor.with_buffer(|buffer| (buffer.scroll(), buffer.size()));
+            (editor.cursor(), scroll, size)
         };
-        *self.editor.get_mut().unwrap() = Self::build_editor(config, self.zoom_adj, &self.attrs);
+        let mut editor = Self::build_editor(config, self.zoom_adj, &self.attrs);
+        // A fresh buffer is 0 wide until the next draw; keeping the cursor in view at that
+        // width scrolls the text sideways, and the restored scroll would carry it on.
+        editor.with_buffer_mut(|buffer| buffer.set_size(size.0, size.1));
+        *self.editor.get_mut().unwrap() = editor;
         self.set_config(config);
         self.load_decoded(&path, decoded);
         self.disk_stamp = disk::stamp(&path);
