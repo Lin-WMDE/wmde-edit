@@ -14,6 +14,7 @@ use std::{
 
 use crate::{
     Config, SYNTAX_SYSTEM,
+    disk::{self, DiskStamp},
     encoding::{self, DecodeError, Decoded, LineEnding, TextEncoding},
     fl,
 };
@@ -155,6 +156,8 @@ impl fmt::Display for OpenError {
 pub enum SaveError {
     /// The document's encoding has no code for some of its characters.
     Unmappable(TextEncoding),
+    /// The file changed on disk since the tab read or wrote it.
+    ChangedOnDisk,
     Io(io::Error),
     /// Writing through pkexec failed or was cancelled.
     Elevated(ElevatedError),
@@ -166,6 +169,7 @@ impl fmt::Display for SaveError {
             Self::Unmappable(encoding) => {
                 f.write_str(&fl!("unmappable-characters", encoding = encoding.name()))
             }
+            Self::ChangedOnDisk => f.write_str(&fl!("changed-on-disk")),
             Self::Io(err) => write!(f, "{err}"),
             Self::Elevated(ElevatedError::Cancelled) => f.write_str(&fl!("elevated-cancelled")),
             Self::Elevated(ElevatedError::NotAuthorized) => {
@@ -188,6 +192,9 @@ pub struct EditorTab {
     pub encoding: TextEncoding,
     /// WMDE: every line break is written as this on save.
     pub line_ending: LineEnding,
+    /// WMDE: the file as this tab last read or wrote it; Save refuses to overwrite a file
+    /// that differs. `None` for a new file and once the user chose to overwrite.
+    pub disk_stamp: Option<DiskStamp>,
 }
 
 impl EditorTab {
@@ -214,6 +221,7 @@ impl EditorTab {
             zoom_adj,
             encoding: TextEncoding::Utf8,
             line_ending: LineEnding::default(),
+            disk_stamp: None,
         };
 
         // Update any other config settings
@@ -279,6 +287,7 @@ impl EditorTab {
             }
         };
         self.load_decoded(&absolute, decoded);
+        self.disk_stamp = disk::stamp(&absolute);
         log::info!("opened {:?} as {}", absolute, self.encoding);
         self.path_opt = Some(absolute);
         Ok(())
@@ -336,6 +345,7 @@ impl EditorTab {
         let switched = encoding != self.encoding;
         self.encoding = decoded.encoding;
         self.line_ending = decoded.line_ending;
+        self.disk_stamp = disk::stamp(&path);
         let file_content = decoded.text;
 
         let mut editor = self.editor.lock().unwrap();
@@ -399,15 +409,24 @@ impl EditorTab {
             log::warn!("tab has no path yet");
             return Ok(());
         };
+        // WMDE: a file that vanished is written again; one that changed is not overwritten
+        // without asking.
+        if let Some(read) = self.disk_stamp
+            && disk::stamp(path).is_some_and(|now| now != read)
+        {
+            log::warn!("{:?} changed on disk since it was read", path);
+            return Err(SaveError::ChangedOnDisk);
+        }
         let mut editor = self.editor.lock().unwrap();
         let text = encoding::normalize_line_endings(&editor_text(&editor), self.line_ending);
         let bytes = encoding::encode(&text, self.encoding).map_err(|_| {
             log::warn!("{:?} does not fit in {}", path, self.encoding);
             SaveError::Unmappable(self.encoding)
         })?;
-        match fs::write(path, &bytes) {
+        match disk::write(path, &bytes) {
             Ok(()) => {
                 editor.save_point();
+                self.disk_stamp = disk::stamp(path);
                 log::info!("saved {:?} as {}", path, self.encoding);
                 Ok(())
             }
@@ -415,6 +434,7 @@ impl EditorTab {
                 log::warn!("Permission denied. Attempting to save with pkexec.");
                 save_elevated(path, &bytes).map_err(SaveError::Elevated)?;
                 editor.save_point();
+                self.disk_stamp = disk::stamp(path);
                 log::info!("File saved successfully with pkexec.");
                 Ok(())
             }

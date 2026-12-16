@@ -137,6 +137,9 @@ save-with-encoding = Save with encoding
 elevated-cancelled = Authentication was cancelled, the file was not saved.
 elevated-not-authorized = Administrator rights to write this file were not granted, the file was not saved.
 elevated-failed = The file could not be written with administrator rights ({ $detail }).
+changed-on-disk-title = The file was changed by another program
+changed-on-disk = The file on disk changed after it was opened. Saving will overwrite those changes.
+overwrite = Overwrite
 
 # WMDE: open dialog filters
 filter-text-documents = Text documents (*.txt)

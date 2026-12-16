@@ -148,6 +148,9 @@ save-with-encoding = Зберігати в кодуванні
 elevated-cancelled = Автентифікацію скасовано, файл не збережено.
 elevated-not-authorized = Права адміністратора для запису цього файлу не надано, файл не збережено.
 elevated-failed = Не вдалося записати файл із правами адміністратора ({ $detail }).
+changed-on-disk-title = Файл змінено іншою програмою
+changed-on-disk = Файл на диску змінився після відкриття. Якщо зберегти, ці зміни буде втрачено.
+overwrite = Перезаписати
 
 # WMDE: open dialog filters
 filter-text-documents = Текстові документи (*.txt)

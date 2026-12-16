@@ -46,6 +46,7 @@ use config::{CONFIG_VERSION, Config, ConfigState};
 mod config;
 
 use encoding::{LineEnding, TextEncoding};
+mod disk;
 mod encoding;
 
 use icon_cache::IconCache;
@@ -435,6 +436,8 @@ pub enum Message {
     SaveAsDialog(Option<segmented_button::Entity>),
     SaveAsResult(segmented_button::Entity, DialogResult),
     SaveAsUtf8(segmented_button::Entity),
+    /// WMDE: write the tab over a file that changed on disk.
+    SaveOverwrite(segmented_button::Entity),
     SetEncoding(TextEncoding),
     SetLineEnding(LineEnding),
     StatusPopup(Option<StatusPopup>),
@@ -479,6 +482,7 @@ enum DialogPage {
     OpenFailed(PathBuf, String),
     SaveFailed(String),
     Unmappable(segmented_button::Entity, TextEncoding),
+    ChangedOnDisk(segmented_button::Entity),
 }
 
 // WMDE: the id of the encoding chooser in the Save as dialog.
@@ -723,6 +727,10 @@ impl App {
                 self.dialog_page_opt = Some(DialogPage::Unmappable(entity, encoding));
                 false
             }
+            Err(SaveError::ChangedOnDisk) => {
+                self.dialog_page_opt = Some(DialogPage::ChangedOnDisk(entity));
+                false
+            }
             Err(err) => {
                 self.dialog_page_opt = Some(DialogPage::SaveFailed(err.to_string()));
                 false
@@ -822,7 +830,8 @@ impl App {
             Some(
                 DialogPage::OpenFailed(..)
                 | DialogPage::SaveFailed(..)
-                | DialogPage::Unmappable(..),
+                | DialogPage::Unmappable(..)
+                | DialogPage::ChangedOnDisk(..),
             )
             | None => {}
         }
@@ -846,6 +855,7 @@ impl App {
             }
             DialogPage::OpenFailed(..) | DialogPage::SaveFailed(..) => Some(Message::DialogCancel),
             DialogPage::Unmappable(entity, _) => Some(Message::SaveAsUtf8(*entity)),
+            DialogPage::ChangedOnDisk(entity) => Some(Message::SaveOverwrite(*entity)),
         }
     }
 
@@ -1667,6 +1677,20 @@ impl Application for App {
                     )
                     .into(),
             ),
+            DialogPage::ChangedOnDisk(entity) => Some(
+                widget::dialog()
+                    .title(fl!("changed-on-disk-title"))
+                    .body(fl!("changed-on-disk"))
+                    .icon(icon::from_name("dialog-warning-symbolic").size(64))
+                    .primary_action(
+                        widget::button::destructive(fl!("overwrite"))
+                            .on_press(Message::SaveOverwrite(*entity)),
+                    )
+                    .secondary_action(
+                        widget::button::text(fl!("cancel")).on_press(Message::DialogCancel),
+                    )
+                    .into(),
+            ),
         }
     }
 
@@ -2233,7 +2257,10 @@ impl Application for App {
                 let entities: Vec<_> = self.tab_model.iter().collect();
                 for entity in entities {
                     if let Some(Tab::Editor(tab)) = self.tab_model.data::<Tab>(entity) {
-                        if tab.path_opt.is_none() {
+                        if !tab.changed() {
+                            // WMDE: a tab that only shows its file does not rewrite it.
+                            continue;
+                        } else if tab.path_opt.is_none() {
                             log::warn!("{} has no path when doing save all", tab.title());
                         } else if !self.save_tab(entity) {
                             // Stop at the first failure; its dialog is up.
@@ -2324,6 +2351,13 @@ impl Application for App {
                         }
                     }
                 }
+            }
+            Message::SaveOverwrite(entity) => {
+                self.dialog_page_opt = None;
+                if let Some(Tab::Editor(tab)) = self.tab_model.data_mut::<Tab>(entity) {
+                    tab.disk_stamp = None;
+                }
+                return self.update(Message::Save(Some(entity)));
             }
             Message::SaveAsUtf8(entity) => {
                 self.dialog_page_opt = None;
