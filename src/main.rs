@@ -2328,7 +2328,11 @@ impl Application for App {
                 {
                     self.dialog_page_opt = Some(DialogPage::OpenFailed(path, err.to_string()));
                 }
-                return self.update(Message::TabChanged(entity));
+                // WMDE: the chooser took the focus from the text; give it back.
+                return Task::batch([
+                    self.update(Message::TabChanged(entity)),
+                    self.update_focus(),
+                ]);
             }
             Message::RevertAllChanges => {
                 let entity = self.tab_model.active();
@@ -2483,7 +2487,11 @@ impl Application for App {
                     // The file on disk no longer matches what Save would write.
                     tab.editor.lock().unwrap().set_changed(true);
                 }
-                return self.update(Message::TabChanged(entity));
+                // WMDE: the chooser took the focus from the text; give it back.
+                return Task::batch([
+                    self.update(Message::TabChanged(entity)),
+                    self.update_focus(),
+                ]);
             }
             Message::SetLineEnding(line_ending) => {
                 self.status_popup = None;
@@ -2494,7 +2502,11 @@ impl Application for App {
                     tab.line_ending = line_ending;
                     tab.editor.lock().unwrap().set_changed(true);
                 }
-                return self.update(Message::TabChanged(entity));
+                // WMDE: the chooser took the focus from the text; give it back.
+                return Task::batch([
+                    self.update(Message::TabChanged(entity)),
+                    self.update_focus(),
+                ]);
             }
             Message::SelectAll => {
                 if let Some(Tab::Editor(tab)) = self.active_tab_mut() {
@@ -2729,6 +2741,10 @@ impl Application for App {
             }
             Message::StatusPopup(status_popup) => {
                 self.status_popup = status_popup;
+                if self.status_popup.is_none() {
+                    // WMDE: closing a chooser gives the focus back to the text.
+                    return self.update_focus();
+                }
             }
             Message::ToggleStatusBar => {
                 config_set!(status_bar, !self.config.status_bar);
