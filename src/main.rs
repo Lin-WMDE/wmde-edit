@@ -436,7 +436,9 @@ pub enum Message {
     SaveAll,
     SaveAsDialog(Option<segmented_button::Entity>),
     SaveAsResult(segmented_button::Entity, DialogResult),
-    SaveAsUtf8(segmented_button::Entity),
+    SaveAsUtf8(segmented_button::Entity, Option<SaveTarget>),
+    /// WMDE: write U+FFFD where bytes did not decode.
+    SaveLossy(segmented_button::Entity, Option<SaveTarget>),
     /// WMDE: write the tab over a file that changed on disk.
     SaveOverwrite(segmented_button::Entity),
     SetEncoding(TextEncoding),
@@ -482,8 +484,16 @@ enum DialogPage {
     // WMDE: failures that upstream only logged.
     OpenFailed(PathBuf, String),
     SaveFailed(String),
-    Unmappable(segmented_button::Entity, TextEncoding),
+    Unmappable(segmented_button::Entity, TextEncoding, Option<SaveTarget>),
     ChangedOnDisk(segmented_button::Entity),
+    LossySave(segmented_button::Entity, Option<SaveTarget>),
+}
+
+/// WMDE: where Save as writes; a dialog that interrupts Save as keeps it to carry on.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SaveTarget {
+    path: PathBuf,
+    encoding: Option<TextEncoding>,
 }
 
 // WMDE: the id of the encoding chooser in the Save as dialog.
@@ -560,6 +570,8 @@ pub struct App {
     auto_scroll: Option<(f32, u32)>,
     dialog_opt: Option<Dialog<Message>>,
     dialog_page_opt: Option<DialogPage>,
+    /// WMDE: a save prompt waiting under the dialog that saving it opened.
+    pending_prompt: Option<DialogPage>,
     find_opt: Option<FindField>,
     find_replace_id: widget::Id,
     find_replace_value: String,
@@ -706,17 +718,43 @@ impl App {
         }
     }
 
-    /// WMDE: saves the tab and keeps its title and the recent files in step. A failure
-    /// opens a dialog instead of being only logged, and the tab stays modified.
     fn save_tab(&mut self, entity: segmented_button::Entity) -> bool {
+        self.save_tab_to(entity, None)
+    }
+
+    /// WMDE: saves the tab - to `target` for Save as - and keeps its title, icon, the
+    /// watched folders and the recent files in step. A failure or a question opens a
+    /// dialog instead of being only logged, and the tab stays modified and on its file.
+    fn save_tab_to(
+        &mut self,
+        entity: segmented_button::Entity,
+        target: Option<SaveTarget>,
+    ) -> bool {
         let Some(Tab::Editor(tab)) = self.tab_model.data_mut::<Tab>(entity) else {
             return false;
         };
-        match tab.save() {
+        let result = match &target {
+            Some(target) => tab.save_as(target.path.clone(), target.encoding),
+            None => tab.save(),
+        };
+        match result {
             Ok(()) => {
+                if target.is_some()
+                    && let Some(path) = &tab.path_opt
+                    && let Ok(canonical) = fs::canonicalize(path)
+                {
+                    // Keep the canonical path, as an opened file has, so that opening it
+                    // again finds this tab.
+                    tab.path_opt = Some(canonical);
+                }
                 let title = tab.title();
+                let icon = target.is_some().then(|| tab.icon(16));
                 let path_opt = tab.path_opt.clone();
                 self.tab_model.text_set(entity, title);
+                if let Some(icon) = icon {
+                    self.tab_model.icon_set(entity, icon);
+                    self.update_watcher();
+                }
                 if let Some(path) = path_opt
                     && let Ok(canonical) = fs::canonicalize(&path)
                 {
@@ -725,17 +763,55 @@ impl App {
                 true
             }
             Err(SaveError::Unmappable(encoding)) => {
-                self.dialog_page_opt = Some(DialogPage::Unmappable(entity, encoding));
+                self.show_dialog(DialogPage::Unmappable(entity, encoding, target));
+                false
+            }
+            Err(SaveError::LossyBytes) => {
+                self.show_dialog(DialogPage::LossySave(entity, target));
                 false
             }
             Err(SaveError::ChangedOnDisk) => {
-                self.dialog_page_opt = Some(DialogPage::ChangedOnDisk(entity));
+                self.show_dialog(DialogPage::ChangedOnDisk(entity));
                 false
             }
             Err(err) => {
-                self.dialog_page_opt = Some(DialogPage::SaveFailed(err.to_string()));
+                self.show_dialog(DialogPage::SaveFailed(err.to_string()));
                 false
             }
+        }
+    }
+
+    /// WMDE: opens `page`. A save prompt it replaces waits until `page` is answered, so
+    /// closing a tab or quitting goes on once the save went through.
+    fn show_dialog(&mut self, page: DialogPage) {
+        if let Some(prompt @ (DialogPage::PromptSaveClose(_) | DialogPage::PromptSaveQuit(_))) =
+            self.dialog_page_opt.take()
+        {
+            self.pending_prompt = Some(prompt);
+        }
+        self.dialog_page_opt = Some(page);
+    }
+
+    /// WMDE: closes the open dialog, bringing back a save prompt that waited under it.
+    fn close_dialog(&mut self) {
+        self.dialog_page_opt = self.pending_prompt.take();
+    }
+
+    /// WMDE: after a dialog answered for an interrupted save: saves the tab again, to
+    /// `target` when Save as was interrupted.
+    fn save_again(
+        &mut self,
+        entity: segmented_button::Entity,
+        target: Option<SaveTarget>,
+    ) -> Task<Message> {
+        match target {
+            Some(target) => {
+                if !self.save_tab_to(entity, Some(target)) {
+                    return Task::none();
+                }
+                Task::batch([self.update_tab(), self.update_dialogs()])
+            }
+            None => self.update(Message::Save(Some(entity))),
         }
     }
 
@@ -832,7 +908,8 @@ impl App {
                 DialogPage::OpenFailed(..)
                 | DialogPage::SaveFailed(..)
                 | DialogPage::Unmappable(..)
-                | DialogPage::ChangedOnDisk(..),
+                | DialogPage::ChangedOnDisk(..)
+                | DialogPage::LossySave(..),
             )
             | None => {}
         }
@@ -855,8 +932,13 @@ impl App {
                 can_save_all.then_some(Message::SaveAll)
             }
             DialogPage::OpenFailed(..) | DialogPage::SaveFailed(..) => Some(Message::DialogCancel),
-            DialogPage::Unmappable(entity, _) => Some(Message::SaveAsUtf8(*entity)),
+            DialogPage::Unmappable(entity, _, target) => {
+                Some(Message::SaveAsUtf8(*entity, target.clone()))
+            }
             DialogPage::ChangedOnDisk(entity) => Some(Message::SaveOverwrite(*entity)),
+            DialogPage::LossySave(entity, target) => {
+                Some(Message::SaveLossy(*entity, target.clone()))
+            }
         }
     }
 
@@ -1475,6 +1557,7 @@ impl Application for App {
             auto_scroll: None,
             dialog_opt: None,
             dialog_page_opt: None,
+            pending_prompt: None,
             find_opt: None,
             find_replace_id: widget::Id::unique(),
             find_replace_value: String::new(),
@@ -1667,14 +1750,14 @@ impl Application for App {
                     )
                     .into(),
             ),
-            DialogPage::Unmappable(entity, encoding) => Some(
+            DialogPage::Unmappable(entity, encoding, target) => Some(
                 widget::dialog()
                     .title(fl!("save-failed"))
                     .body(fl!("unmappable-characters", encoding = encoding.name()))
                     .icon(icon::from_name("dialog-warning-symbolic").size(64))
                     .primary_action(
                         widget::button::suggested(fl!("save-as-utf8"))
-                            .on_press(Message::SaveAsUtf8(*entity)),
+                            .on_press(Message::SaveAsUtf8(*entity, target.clone())),
                     )
                     .secondary_action(
                         widget::button::text(fl!("cancel")).on_press(Message::DialogCancel),
@@ -1689,6 +1772,20 @@ impl Application for App {
                     .primary_action(
                         widget::button::destructive(fl!("overwrite"))
                             .on_press(Message::SaveOverwrite(*entity)),
+                    )
+                    .secondary_action(
+                        widget::button::text(fl!("cancel")).on_press(Message::DialogCancel),
+                    )
+                    .into(),
+            ),
+            DialogPage::LossySave(entity, target) => Some(
+                widget::dialog()
+                    .title(fl!("lossy-save-title"))
+                    .body(fl!("lossy-save"))
+                    .icon(icon::from_name("dialog-warning-symbolic").size(64))
+                    .primary_action(
+                        widget::button::suggested(fl!("save"))
+                            .on_press(Message::SaveLossy(*entity, target.clone())),
                     )
                     .secondary_action(
                         widget::button::text(fl!("cancel")).on_press(Message::DialogCancel),
@@ -1856,7 +1953,7 @@ impl Application for App {
             },
 
             Message::DialogCancel => {
-                self.dialog_page_opt = None;
+                self.close_dialog();
             }
             Message::DialogMessage(dialog_message) => {
                 if let Some(dialog) = &mut self.dialog_opt {
@@ -2336,41 +2433,45 @@ impl Application for App {
                     DialogResult::Cancel => {}
                     DialogResult::Open(mut paths) => {
                         if !paths.is_empty() {
-                            if let Some(Tab::Editor(tab)) = self.tab_model.data_mut::<Tab>(entity) {
-                                tab.path_opt = Some(paths.remove(0));
-                                if let Some(encoding) = chosen {
-                                    tab.encoding = encoding;
-                                }
-                            }
-                            if !self.save_tab(entity) {
-                                return Task::none();
-                            }
-                            // WMDE: keep the canonical path, as an opened file has, so that
-                            // opening it again finds this tab.
-                            if let Some(Tab::Editor(tab)) = self.tab_model.data_mut::<Tab>(entity)
-                                && let Some(path) = &tab.path_opt
-                                && let Ok(canonical) = fs::canonicalize(path)
-                            {
-                                tab.path_opt = Some(canonical);
-                            }
-                            return self.update_dialogs();
+                            // WMDE: the tab takes the new file only once it is written.
+                            let target = SaveTarget {
+                                path: paths.remove(0),
+                                encoding: chosen,
+                            };
+                            return self.save_again(entity, Some(target));
                         }
                     }
                 }
             }
             Message::SaveOverwrite(entity) => {
-                self.dialog_page_opt = None;
+                self.close_dialog();
                 if let Some(Tab::Editor(tab)) = self.tab_model.data_mut::<Tab>(entity) {
                     tab.disk_stamp = None;
                 }
                 return self.update(Message::Save(Some(entity)));
             }
-            Message::SaveAsUtf8(entity) => {
-                self.dialog_page_opt = None;
+            Message::SaveAsUtf8(entity, target) => {
+                self.close_dialog();
+                let target = match target {
+                    Some(target) => Some(SaveTarget {
+                        encoding: Some(TextEncoding::Utf8),
+                        ..target
+                    }),
+                    None => {
+                        if let Some(Tab::Editor(tab)) = self.tab_model.data_mut::<Tab>(entity) {
+                            tab.encoding = TextEncoding::Utf8;
+                        }
+                        None
+                    }
+                };
+                return self.save_again(entity, target);
+            }
+            Message::SaveLossy(entity, target) => {
+                self.close_dialog();
                 if let Some(Tab::Editor(tab)) = self.tab_model.data_mut::<Tab>(entity) {
-                    tab.encoding = TextEncoding::Utf8;
+                    tab.decode_errors = false;
                 }
-                return self.update(Message::Save(Some(entity)));
+                return self.save_again(entity, target);
             }
             Message::SetEncoding(encoding) => {
                 self.status_popup = None;
@@ -2525,6 +2626,9 @@ impl Application for App {
                 // Close PromptSaveClose dialog if open for this entity
                 if self.dialog_page_opt == Some(DialogPage::PromptSaveClose(entity)) {
                     self.dialog_page_opt = None;
+                }
+                if self.pending_prompt == Some(DialogPage::PromptSaveClose(entity)) {
+                    self.pending_prompt = None;
                 }
 
                 return self.update_tab();

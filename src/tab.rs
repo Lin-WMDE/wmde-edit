@@ -158,6 +158,8 @@ pub enum SaveError {
     Unmappable(TextEncoding),
     /// The file changed on disk since the tab read or wrote it.
     ChangedOnDisk,
+    /// Bytes that did not decode would be written as U+FFFD.
+    LossyBytes,
     Io(io::Error),
     /// Writing through pkexec failed or was cancelled.
     Elevated(ElevatedError),
@@ -170,6 +172,7 @@ impl fmt::Display for SaveError {
                 f.write_str(&fl!("unmappable-characters", encoding = encoding.name()))
             }
             Self::ChangedOnDisk => f.write_str(&fl!("changed-on-disk")),
+            Self::LossyBytes => f.write_str(&fl!("lossy-save")),
             Self::Io(err) => write!(f, "{err}"),
             Self::Elevated(ElevatedError::Cancelled) => f.write_str(&fl!("elevated-cancelled")),
             Self::Elevated(ElevatedError::NotAuthorized) => {
@@ -195,6 +198,9 @@ pub struct EditorTab {
     /// WMDE: the file as this tab last read or wrote it; Save refuses to overwrite a file
     /// that differs. `None` for a new file and once the user chose to overwrite.
     pub disk_stamp: Option<DiskStamp>,
+    /// WMDE: some bytes of the file did not decode and show as U+FFFD; Save asks before
+    /// writing that sign in their place.
+    pub decode_errors: bool,
 }
 
 impl EditorTab {
@@ -232,6 +238,7 @@ impl EditorTab {
             encoding: TextEncoding::Utf8,
             line_ending: LineEnding::default(),
             disk_stamp: None,
+            decode_errors: false,
         };
 
         // Update any other config settings
@@ -327,6 +334,7 @@ impl EditorTab {
         }
         self.encoding = decoded.encoding;
         self.line_ending = decoded.line_ending;
+        self.decode_errors = decoded.had_errors;
     }
 
     /// Reads the file again, keeping the change undoable. `forced` is the encoding the user
@@ -356,6 +364,7 @@ impl EditorTab {
         self.encoding = decoded.encoding;
         self.line_ending = decoded.line_ending;
         self.disk_stamp = disk::stamp(&path);
+        self.decode_errors = decoded.had_errors;
         let file_content = decoded.text;
 
         let mut editor = self.editor.lock().unwrap();
@@ -466,6 +475,18 @@ impl EditorTab {
             log::warn!("{:?} changed on disk since it was read", path);
             return Err(SaveError::ChangedOnDisk);
         }
+        // WMDE: a code page has no U+FFFD, and Unmappable already asks there.
+        if self.decode_errors
+            && matches!(
+                self.encoding,
+                TextEncoding::Utf8
+                    | TextEncoding::Utf8Bom
+                    | TextEncoding::Utf16Le
+                    | TextEncoding::Utf16Be
+            )
+        {
+            return Err(SaveError::LossyBytes);
+        }
         let mut editor = self.editor.lock().unwrap();
         let text = encoding::normalize_line_endings(&editor_text(&editor), self.line_ending);
         let bytes = encoding::encode(&text, self.encoding).map_err(|_| {
@@ -492,6 +513,29 @@ impl EditorTab {
                 Err(SaveError::Io(err))
             }
         }
+    }
+
+    /// WMDE: Save as: writes to `path`, in `encoding` when one was chosen. The tab keeps
+    /// the new file only when the write succeeded; otherwise it stays on its old one.
+    pub fn save_as(
+        &mut self,
+        path: PathBuf,
+        encoding: Option<TextEncoding>,
+    ) -> Result<(), SaveError> {
+        let old_path = self.path_opt.replace(path);
+        let old_encoding = self.encoding;
+        // The file chosen is not the one this tab read; the dialog asked about replacing it.
+        let old_stamp = self.disk_stamp.take();
+        if let Some(encoding) = encoding {
+            self.encoding = encoding;
+        }
+        let result = self.save();
+        if result.is_err() {
+            self.path_opt = old_path;
+            self.encoding = old_encoding;
+            self.disk_stamp = old_stamp;
+        }
+        result
     }
 
     pub fn changed(&self) -> bool {

@@ -140,6 +140,8 @@ elevated-failed = The file could not be written with administrator rights ({ $de
 changed-on-disk-title = The file was changed by another program
 changed-on-disk = The file on disk changed after it was opened. Saving will overwrite those changes.
 overwrite = Overwrite
+lossy-save-title = Part of the file could not be read
+lossy-save = Some bytes of the file are not text in its encoding and show as �. Saving writes that sign in their place for good.
 
 # WMDE: open dialog filters
 filter-text-documents = Text documents (*.txt)
