@@ -99,8 +99,8 @@ pub struct Decoded {
     pub text: String,
     pub encoding: TextEncoding,
     pub line_ending: LineEnding,
-    /// Some bytes did not decode and were replaced with U+FFFD. Saving writes the
-    /// replacement characters, not the original bytes.
+    /// Some bytes did not decode and were replaced with U+FFFD. Saving would write the
+    /// replacement characters, not the original bytes, so it asks first.
     pub had_errors: bool,
 }
 
@@ -108,8 +108,8 @@ pub struct Decoded {
 #[derive(Debug, Eq, PartialEq)]
 pub struct Unmappable;
 
-/// Picks the encoding of `bytes`: a byte order mark wins, then valid UTF-8, then the
-/// Cyrillic code page whose lowercase range the bytes fall into.
+/// Picks the encoding of `bytes`: a byte order mark wins, then UTF-8 - valid or with a few
+/// bad bytes - then the Cyrillic code page whose lowercase range the bytes fall into.
 pub fn detect(bytes: &[u8]) -> Result<TextEncoding, DecodeError> {
     for encoding in [
         TextEncoding::Utf8Bom,
@@ -127,7 +127,7 @@ pub fn detect(bytes: &[u8]) -> Result<TextEncoding, DecodeError> {
         return Err(DecodeError::Binary);
     }
 
-    if std::str::from_utf8(bytes).is_ok() {
+    if std::str::from_utf8(bytes).is_ok() || mostly_utf8(bytes) {
         return Ok(TextEncoding::Utf8);
     }
 
@@ -146,6 +146,36 @@ pub fn detect(bytes: &[u8]) -> Result<TextEncoding, DecodeError> {
     } else {
         Ok(TextEncoding::Windows1251)
     }
+}
+
+/// UTF-8 but for a few bad bytes: a damaged file, or one cut in the middle of a character.
+/// One bad sequence is allowed per four good multi-byte characters. A Cyrillic code page
+/// read as UTF-8 comes out the other way round: its letters are bytes 0xC0-0xFF in a row,
+/// and only a capital before "і", "ї", "є" or a quote mark happens to form a valid pair.
+fn mostly_utf8(bytes: &[u8]) -> bool {
+    let non_ascii = |valid: &[u8]| {
+        std::str::from_utf8(valid).map_or(0, |text| text.chars().filter(|c| !c.is_ascii()).count())
+    };
+    let (mut good, mut bad) = (0usize, 0usize);
+    let mut rest = bytes;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(_) => {
+                good += non_ascii(rest);
+                break;
+            }
+            Err(err) => {
+                good += non_ascii(&rest[..err.valid_up_to()]);
+                bad += 1;
+                match err.error_len() {
+                    Some(len) => rest = &rest[err.valid_up_to() + len..],
+                    // A character cut off at the end of the file.
+                    None => break,
+                }
+            }
+        }
+    }
+    bad * 4 <= good
 }
 
 /// Decodes `bytes` as `forced`, or as what [`detect`] finds when nothing is forced.
@@ -324,6 +354,42 @@ mod tests {
         let text = "ЗМІСТ\nЦе звичайний текст українською мовою, набагато довший за заголовок.\n";
         for encoding in [TextEncoding::Windows1251, TextEncoding::Koi8U] {
             let bytes = encode(text, encoding).unwrap();
+            assert_eq!(detect(&bytes), Ok(encoding));
+        }
+    }
+
+    #[test]
+    fn utf8_with_a_few_bad_bytes_is_still_utf8() {
+        let mut damaged = UK.repeat(2).into_bytes();
+        damaged.insert(10, 0xFF);
+        let decoded = decode(&damaged, None).unwrap();
+        assert_eq!(decoded.encoding, TextEncoding::Utf8);
+        assert!(decoded.had_errors);
+
+        // Cut in the middle of the last character.
+        let cut = "Привіт, світе".as_bytes();
+        let cut = &cut[..cut.len() - 1];
+        assert_eq!(detect(cut), Ok(TextEncoding::Utf8));
+
+        // A short note with one bad byte.
+        let mut short = "Привіт".as_bytes().to_vec();
+        short.push(0xFF);
+        assert_eq!(detect(&short), Ok(TextEncoding::Utf8));
+    }
+
+    #[test]
+    fn code_pages_are_not_mistaken_for_damaged_utf8() {
+        // Capitals before "і", "ї", "є" and quote marks make valid UTF-8 pairs by chance.
+        let text = "Кіт і Їжак. Ціна - Ні, Ці Сіни Є Тії Віки.\nЗМІСТ ІНФОРМАЦІЇ\n";
+        // KOI8-U has no angle quotes; in Windows-1251 they are 0xAB and 0xBB.
+        let quoted = encode("Слово «Ціна» і «Ні» та «Ці».", TextEncoding::Windows1251).unwrap();
+        assert_eq!(detect(&quoted), Ok(TextEncoding::Windows1251));
+        for encoding in [TextEncoding::Windows1251, TextEncoding::Koi8U] {
+            // So many capitals can tip the choice between the two code pages; what matters
+            // here is that the text is not taken for UTF-8.
+            let bytes = encode(text, encoding).unwrap();
+            assert_ne!(detect(&bytes), Ok(TextEncoding::Utf8));
+            let bytes = encode(UK, encoding).unwrap();
             assert_eq!(detect(&bytes), Ok(encoding));
         }
     }
