@@ -198,13 +198,16 @@ pub struct EditorTab {
 }
 
 impl EditorTab {
-    pub fn new(config: &Config) -> Self {
-        let attrs = crate::monospace_attrs();
-        let zoom_adj = Default::default();
+    /// An empty editor, before `set_config`.
+    fn build_editor(
+        config: &Config,
+        zoom_adj: i8,
+        attrs: &Attrs<'static>,
+    ) -> ViEditor<'static, 'static> {
         let mut buffer = Buffer::new_empty(config.metrics(zoom_adj));
         // Set a minimal size before it is updated by draw
         buffer.set_size(Some(0.0), Some(0.0));
-        buffer.set_text("", &attrs, Shaping::Advanced, None);
+        buffer.set_text("", attrs, Shaping::Advanced, None);
 
         let editor = SyntaxEditor::new(
             Arc::new(buffer),
@@ -212,11 +215,18 @@ impl EditorTab {
             config.syntax_theme(),
         )
         .unwrap();
+        ViEditor::new(editor)
+    }
+
+    pub fn new(config: &Config) -> Self {
+        let attrs = crate::monospace_attrs();
+        let zoom_adj = Default::default();
+        let editor = Self::build_editor(config, zoom_adj, &attrs);
 
         let mut tab = Self {
             path_opt: None,
             attrs,
-            editor: Mutex::new(ViEditor::new(editor)),
+            editor: Mutex::new(editor),
             context_menu_open: false,
             zoom_adj,
             encoding: TextEncoding::Utf8,
@@ -399,6 +409,45 @@ impl EditorTab {
 
         // Restore scroll
         editor.with_buffer_mut(|buffer| buffer.set_scroll(scroll));
+        Ok(())
+    }
+
+    /// WMDE: reads the file again after a change on disk. The editor is built afresh, so
+    /// the undo history does not keep a whole copy of the file per change, as `reload`
+    /// does for the user's own Revert. Cursor and scroll stay where they were.
+    pub fn reload_fresh(&mut self, config: &Config) -> Result<(), OpenError> {
+        let Some(path) = self.path_opt.clone() else {
+            return Ok(());
+        };
+        let bytes = fs::read(&path).map_err(|err| {
+            log::error!("failed to reload {:?}: {}", path, err);
+            OpenError::Io(err)
+        })?;
+        let encoding = encoding::reload_encoding(&bytes, self.encoding).map_err(|_| {
+            log::warn!("not reloading {:?}: binary file", path);
+            OpenError::Binary
+        })?;
+        let decoded = encoding::decode(&bytes, Some(encoding)).map_err(|_| OpenError::Binary)?;
+        let (cursor, scroll) = {
+            let editor = self.editor.lock().unwrap();
+            (
+                editor.cursor(),
+                editor.with_buffer(|buffer| buffer.scroll()),
+            )
+        };
+        *self.editor.get_mut().unwrap() = Self::build_editor(config, self.zoom_adj, &self.attrs);
+        self.set_config(config);
+        self.load_decoded(&path, decoded);
+        self.disk_stamp = disk::stamp(&path);
+        let mut editor = self.editor.lock().unwrap();
+        let cursor = editor.with_buffer(|buffer| clamp_cursor(buffer, cursor));
+        editor.set_cursor(cursor);
+        editor.with_buffer_mut(|buffer| buffer.set_scroll(scroll));
+        log::info!(
+            "reloaded {:?} as {} after a change on disk",
+            path,
+            self.encoding
+        );
         Ok(())
     }
 

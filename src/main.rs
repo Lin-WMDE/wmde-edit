@@ -415,7 +415,8 @@ pub enum Message {
     NewFile,
     NewWindow,
     NoOp,
-    NotifyEvent(notify::Event),
+    /// WMDE: files that changed on disk, one message per burst of events.
+    NotifyPaths(HashSet<PathBuf>),
     NotifyWatcher(WatcherWrapper),
     OpenAbout,
     OpenFile(PathBuf),
@@ -901,11 +902,14 @@ impl App {
         if let Some((mut watcher, old_paths)) = self.watcher_opt.take() {
             let mut new_paths = HashSet::new();
 
+            // WMDE: watch the folder, not the file. A file replaced through rename - by
+            // Save here, by most editors, by git - keeps being followed, and so does one
+            // that does not exist yet.
             for entity in self.tab_model.iter() {
                 if let Some(Tab::Editor(tab)) = self.tab_model.data::<Tab>(entity)
-                    && let Some(path) = &tab.path_opt
+                    && let Some(dir) = tab.path_opt.as_deref().and_then(Path::parent)
                 {
-                    new_paths.insert((path.to_path_buf(), RecursiveMode::NonRecursive));
+                    new_paths.insert((dir.to_path_buf(), RecursiveMode::NonRecursive));
                 }
             }
 
@@ -2063,26 +2067,28 @@ impl Application for App {
             Message::NoOp => {
                 // Do nothing
             }
-            Message::NotifyEvent(event) => {
+            Message::NotifyPaths(paths) => {
                 // Reload tabs that changed
                 let mut tab_reload = Vec::new();
                 for entity in self.tab_model.iter() {
                     if let Some(Tab::Editor(tab)) = self.tab_model.data::<Tab>(entity)
                         && let Some(path) = &tab.path_opt
-                        && event.paths.contains(path)
+                        && paths.contains(path)
                     {
                         if tab.changed() {
+                            // WMDE: Save asks before overwriting it.
                             log::warn!("file changed externally before being saved: {:?}", path);
-                        } else {
+                        } else if tab.disk_stamp.is_none() || disk::stamp(path) != tab.disk_stamp {
                             tab_reload.push(entity);
                         }
+                        // WMDE: an unchanged stamp is this tab's own Save.
                     }
                 }
                 for entity in tab_reload {
                     match self.tab_model.data_mut::<Tab>(entity) {
                         Some(Tab::Editor(tab)) => {
                             // Logged inside; a file that turned binary keeps its old text.
-                            let _ = tab.reload(None);
+                            let _ = tab.reload_fresh(&self.config);
                         }
                         _ => {
                             log::warn!("failed to find tab {:?} that needs reload", entity);
@@ -2991,43 +2997,32 @@ impl Application for App {
                 stream::channel(
                     100,
                     |mut output: futures::channel::mpsc::Sender<Message>| async move {
-                        let watcher_res = {
-                            let mut output = output.clone();
-                            //TODO: debounce
-                            notify::recommended_watcher(
-                                move |event_res: Result<notify::Event, notify::Error>| {
-                                    match event_res {
-                                        Ok(event) => {
-                                            match &event.kind {
-                                                notify::EventKind::Access(_)
-                                                | notify::EventKind::Modify(
-                                                    notify::event::ModifyKind::Metadata(_),
-                                                ) => {
-                                                    // Data not mutated
-                                                    return;
-                                                }
-                                                _ => {}
-                                            }
-
-                                            match futures::executor::block_on(async {
-                                                output.send(Message::NotifyEvent(event)).await
-                                            }) {
-                                                Ok(()) => {}
-                                                Err(err) => {
-                                                    log::warn!(
-                                                        "failed to send notify event: {:?}",
-                                                        err
-                                                    );
-                                                }
-                                            }
+                        use futures::StreamExt;
+                        // WMDE: the watcher's thread only queues; this task batches.
+                        let (event_tx, mut event_rx) =
+                            futures::channel::mpsc::unbounded::<notify::Event>();
+                        let watcher_res = notify::recommended_watcher(
+                            move |event_res: Result<notify::Event, notify::Error>| match event_res {
+                                Ok(event) => {
+                                    match &event.kind {
+                                        notify::EventKind::Access(_)
+                                        | notify::EventKind::Modify(
+                                            notify::event::ModifyKind::Metadata(_),
+                                        ) => {
+                                            // Data not mutated
+                                            return;
                                         }
-                                        Err(err) => {
-                                            log::warn!("failed to watch files: {:?}", err);
-                                        }
+                                        _ => {}
                                     }
-                                },
-                            )
-                        };
+                                    if let Err(err) = event_tx.unbounded_send(event) {
+                                        log::warn!("failed to queue notify event: {:?}", err);
+                                    }
+                                }
+                                Err(err) => {
+                                    log::warn!("failed to watch files: {:?}", err);
+                                }
+                            },
+                        );
 
                         match watcher_res {
                             Ok(watcher) => {
@@ -3048,10 +3043,25 @@ impl Application for App {
                             }
                         }
 
-                        //TODO: how to properly kill this task?
-                        loop {
-                            time::sleep(time::Duration::new(1, 0)).await;
+                        // WMDE: one message per burst - a write is several events, and a log
+                        // that is written to all the time is read at most once a second.
+                        while let Some(event) = event_rx.next().await {
+                            let mut paths: HashSet<PathBuf> = event.paths.into_iter().collect();
+                            let deadline = time::Instant::now() + time::Duration::from_secs(1);
+                            loop {
+                                let quiet = time::Instant::now() + time::Duration::from_millis(200);
+                                match time::timeout_at(quiet.min(deadline), event_rx.next()).await {
+                                    Ok(Some(event)) => paths.extend(event.paths),
+                                    Ok(None) | Err(_) => break,
+                                }
+                            }
+                            if let Err(err) = output.send(Message::NotifyPaths(paths)).await {
+                                log::warn!("failed to send notify paths: {:?}", err);
+                            }
                         }
+
+                        //TODO: how to properly kill this task?
+                        futures::future::pending::<()>().await;
                     },
                 )
             }),
