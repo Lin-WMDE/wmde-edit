@@ -18,6 +18,38 @@ use crate::{
     fl,
 };
 
+/// Moves `cursor` to the closest character boundary that exists in `buffer`.
+fn clamp_cursor(buffer: &Buffer, mut cursor: Cursor) -> Cursor {
+    cursor.line = cursor.line.min(buffer.lines.len().saturating_sub(1));
+    cursor.index = if let Some(line) = buffer.lines.get(cursor.line) {
+        let mut closest = line.text().len();
+        for (i, _) in line.text().char_indices().rev() {
+            if i >= cursor.index {
+                closest = i;
+            } else {
+                // i < cursor.index
+                if cursor.index - i < closest - cursor.index {
+                    closest = i;
+                }
+                break;
+            }
+        }
+        closest
+    } else {
+        0
+    };
+    cursor
+}
+
+/// WMDE: `line` with every match of `regex` replaced by `replace` taken literally, or `None`
+/// when that changes nothing. A line holds no line break, so no match can remove one.
+fn replace_line(regex: &Regex, line: &str, replace: &str) -> Option<String> {
+    match regex.replace_all(line, regex::NoExpand(replace)) {
+        std::borrow::Cow::Owned(text) if text != line => Some(text),
+        _ => None,
+    }
+}
+
 fn editor_text(editor: &ViEditor<'static, 'static>) -> String {
     editor.with_buffer(|buffer| {
         let mut text = String::new();
@@ -347,27 +379,8 @@ impl EditorTab {
             editor.insert_at(cursor_start, &file_content, None);
 
             // Adjust cursor to closest position
-            let mut cursor = editor.cursor();
-            editor.with_buffer(|buffer| {
-                cursor.line = cursor.line.min(buffer.lines.len().saturating_sub(1));
-                cursor.index = if let Some(line) = buffer.lines.get(cursor.line) {
-                    let mut closest = line.text().len();
-                    for (i, _) in line.text().char_indices().rev() {
-                        if i >= cursor.index {
-                            closest = i;
-                        } else {
-                            // i < cursor.index
-                            if cursor.index - i < closest - cursor.index {
-                                closest = i;
-                            }
-                            break;
-                        }
-                    }
-                    closest
-                } else {
-                    0
-                }
-            });
+            let cursor = editor.cursor();
+            let cursor = editor.with_buffer(|buffer| clamp_cursor(buffer, cursor));
             editor.set_cursor(cursor);
 
             editor.finish_change();
@@ -468,22 +481,24 @@ impl EditorTab {
                 end.index = index + len;
 
                 editor.start_change();
-                // if index = 0 and len = 0, we are targeting and deleting an empty line
-                // we'll move either cursor or end to delete the newline
-                if index == 0 && len == 0 {
-                    if cursor.line > 0 {
-                        // move the cursor up one line
-                        cursor.line -= 1;
-                        cursor.index =
-                            editor.with_buffer(|buffer| buffer.lines[cursor.line].text().len());
-                    } else if cursor.line + 1 < editor.with_buffer(|buffer| buffer.lines.len()) {
-                        // move the end down one line
-                        end.line += 1;
-                        end.index = 0;
-                    }
-                }
+                // WMDE: a match never takes the line break; upstream deleted it for any
+                // empty match at the start of a line, wiping the first line on `^`.
                 editor.delete_range(cursor, end);
                 cursor = editor.insert_at(cursor, replace, None);
+                if len == 0 {
+                    // WMDE: step past an empty match, or the next Replace finds it again
+                    // and inserts at the same place.
+                    cursor = editor.with_buffer(|buffer| {
+                        let text = buffer.lines[cursor.line].text();
+                        match text[cursor.index..].chars().next() {
+                            Some(c) => Cursor::new(cursor.line, cursor.index + c.len_utf8()),
+                            None if cursor.line + 1 < buffer.lines.len() => {
+                                Cursor::new(cursor.line + 1, 0)
+                            }
+                            None => cursor,
+                        }
+                    });
+                }
                 editor.set_cursor(cursor);
                 // Need to disable selection to prevent the new cursor showing selection to old location
                 editor.set_selection(Selection::None);
@@ -504,6 +519,36 @@ impl EditorTab {
             }
         }
         false
+    }
+
+    /// WMDE: Replace all in one pass over the lines and one undo step. Upstream looped on
+    /// `replace`, which never ends on an empty match such as `$`.
+    pub fn replace_all(&self, regex: &Regex, replace: &str) -> bool {
+        let mut editor = self.editor.lock().unwrap();
+        let edits: Vec<(usize, String)> = editor.with_buffer(|buffer| {
+            buffer
+                .lines
+                .iter()
+                .enumerate()
+                .filter_map(|(i, line)| replace_line(regex, line.text(), replace).map(|t| (i, t)))
+                .collect()
+        });
+        if edits.is_empty() {
+            return false;
+        }
+        let cursor = editor.cursor();
+        editor.start_change();
+        // Bottom up: a replacement with a line break must not shift the lines still to do.
+        for (line, text) in edits.into_iter().rev() {
+            let len = editor.with_buffer(|buffer| buffer.lines[line].text().len());
+            editor.delete_range(Cursor::new(line, 0), Cursor::new(line, len));
+            editor.insert_at(Cursor::new(line, 0), &text, None);
+        }
+        let cursor = editor.with_buffer(|buffer| clamp_cursor(buffer, cursor));
+        editor.set_cursor(cursor);
+        editor.set_selection(Selection::None);
+        editor.finish_change();
+        true
     }
 
     pub fn zoom_adj(&self) -> i8 {
@@ -622,7 +667,28 @@ fn title_with_parent(path: &std::path::Path, file_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::ElevatedError;
+    use super::{ElevatedError, replace_line};
+    use regex::Regex;
+
+    #[test]
+    fn replace_line_ends_on_empty_matches() {
+        let re = |p: &str| Regex::new(p).unwrap();
+        assert_eq!(replace_line(&re(r"\s*$"), "abc  ", ""), Some("abc".into()));
+        assert_eq!(replace_line(&re(r"\s*$"), "abc", ""), None);
+        assert_eq!(replace_line(&re("$"), "abc", ";"), Some("abc;".into()));
+        assert_eq!(replace_line(&re("^"), "abc", "# "), Some("# abc".into()));
+        assert_eq!(replace_line(&re("^"), "", "# "), Some("# ".into()));
+        assert_eq!(replace_line(&re("x*"), "abc", "-"), Some("-a-b-c-".into()));
+        assert_eq!(
+            replace_line(&re(r"\b"), "ab cd", "|"),
+            Some("|ab| |cd|".into())
+        );
+        // The replacement is literal: `$1` is not a capture reference.
+        assert_eq!(
+            replace_line(&re("(b)"), "abc", "$1$1"),
+            Some("a$1$1c".into())
+        );
+    }
 
     #[test]
     fn pkexec_exit_codes_say_what_happened() {
