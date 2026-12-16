@@ -57,6 +57,9 @@ pub struct TextBox<'a, Message> {
     on_context_menu: Option<Box<dyn Fn(bool) -> Message + 'a>>,
     highlight_current_line: bool,
     line_numbers: bool,
+    // WMDE: a modal dialog over the editor stops only the mouse; the keys must not reach
+    // the document behind it either.
+    keyboard_blocked: bool,
 }
 
 impl<'a, Message> TextBox<'a, Message>
@@ -78,6 +81,7 @@ where
             on_context_menu: None,
             highlight_current_line: false,
             line_numbers: false,
+            keyboard_blocked: false,
         }
     }
 
@@ -136,13 +140,19 @@ where
         self
     }
 
+    /// WMDE: ignore the keyboard and the input method, keeping the focus.
+    pub fn keyboard_blocked(mut self, blocked: bool) -> Self {
+        self.keyboard_blocked = blocked;
+        self
+    }
+
     fn input_method<'b>(
         &self,
         state: &'b State,
         scale_factor: f32,
         layout: Layout<'_>,
     ) -> InputMethod<&'b str> {
-        if !state.is_focused {
+        if !state.is_focused || self.keyboard_blocked {
             return InputMethod::Disabled;
         };
 
@@ -1069,7 +1079,7 @@ where
                 modified_key: Key::Named(key),
                 modifiers,
                 ..
-            }) if state.is_focused => match key {
+            }) if state.is_focused && !self.keyboard_blocked => match key {
                 Named::ArrowLeft => {
                     motion_modifiers(&mut editor, Motion::Left, *modifiers);
                     shell.capture_event();
@@ -1132,7 +1142,9 @@ where
                 }
                 _ => (),
             },
-            Event::Keyboard(KeyEvent::KeyPressed { text, .. }) if state.is_focused => {
+            Event::Keyboard(KeyEvent::KeyPressed { text, .. })
+                if state.is_focused && !self.keyboard_blocked =>
+            {
                 let character = text
                     .clone()
                     .unwrap_or_default()
@@ -1166,7 +1178,7 @@ where
                     });
                 }
                 InputMethodEvent::Preedit(content, selection) => {
-                    if state.is_focused {
+                    if state.is_focused && !self.keyboard_blocked {
                         state.preedit = Some(Preedit {
                             content: content.to_owned(),
                             selection: selection.clone(),
@@ -1175,7 +1187,7 @@ where
                     }
                 }
                 InputMethodEvent::Commit(text) => {
-                    if state.is_focused {
+                    if state.is_focused && !self.keyboard_blocked {
                         editor.start_change();
                         editor.insert_string(text, None);
                         editor.finish_change();

@@ -829,6 +829,26 @@ impl App {
         Task::none()
     }
 
+    /// WMDE: the main button of the open dialog, which Enter presses.
+    fn dialog_primary(&self) -> Option<Message> {
+        match self.dialog_page_opt.as_ref()? {
+            DialogPage::PromptSaveClose(entity) => Some(Message::Save(Some(*entity))),
+            DialogPage::PromptSaveQuit(entities) => {
+                // Save all is offered only when every listed tab has a path.
+                let can_save_all =
+                    entities
+                        .iter()
+                        .all(|entity| match self.tab_model.data::<Tab>(*entity) {
+                            Some(Tab::Editor(tab)) => tab.path_opt.is_some(),
+                            None => true,
+                        });
+                can_save_all.then_some(Message::SaveAll)
+            }
+            DialogPage::OpenFailed(..) | DialogPage::SaveFailed(..) => Some(Message::DialogCancel),
+            DialogPage::Unmappable(entity, _) => Some(Message::SaveAsUtf8(*entity)),
+        }
+    }
+
     fn update_focus(&self) -> Task<Message> {
         if self.core.window.show_context {
             Task::none()
@@ -1527,7 +1547,10 @@ impl Application for App {
 
     //TODO: currently the first escape unfocuses, and the second calls this function
     fn on_escape(&mut self) -> Task<Message> {
-        if self.status_popup.is_some() {
+        if self.dialog_page_opt.is_some() {
+            // WMDE: Escape is the dialog's Cancel.
+            return self.update(Message::DialogCancel);
+        } else if self.status_popup.is_some() {
             // WMDE: close a status bar chooser first
             self.status_popup = None;
         } else if self.core.window.show_context {
@@ -1543,6 +1566,7 @@ impl Application for App {
     }
 
     fn dialog(&self) -> Option<Element<'_, Self::Message>> {
+        // WMDE: Enter runs `dialog_primary`; keep it the primary action below.
         let dialog = self.dialog_page_opt.as_ref()?;
 
         let cosmic_theme::Spacing { space_xxs, .. } = self.core().system_theme().cosmic().spacing;
@@ -1965,6 +1989,19 @@ impl Application for App {
                 }
             }
             Message::Key(modifiers, physical, key) => {
+                // WMDE: under a dialog no binding runs; Enter presses its main button, and
+                // Escape reaches on_escape.
+                if self.dialog_page_opt.is_some() {
+                    if matches!(key, keyboard::Key::Named(keyboard::key::Named::Enter))
+                        && !modifiers.control()
+                        && !modifiers.alt()
+                        && !modifiers.logo()
+                        && let Some(message) = self.dialog_primary()
+                    {
+                        return self.update(message);
+                    }
+                    return Task::none();
+                }
                 for (key_bind, action) in self.key_binds.iter() {
                     if key_bind.matches(modifiers, &key, Some(&physical)) {
                         return self.update(action.message(None));
@@ -2661,7 +2698,8 @@ impl Application for App {
                     .on_changed(Message::TabChanged(tab_id))
                     .on_cursor_moved(Message::CursorMoved)
                     .has_context_menu(tab.context_menu_open)
-                    .on_context_menu(move |open| Message::TabContextMenu(tab_id, open));
+                    .on_context_menu(move |open| Message::TabContextMenu(tab_id, open))
+                    .keyboard_blocked(self.dialog_page_opt.is_some());
                 if self.config.highlight_current_line {
                     text_box = text_box.highlight_current_line();
                 }
