@@ -2936,12 +2936,10 @@ impl Application for App {
                     })
                     .on_focus(Message::FindFocused(true))
                     .width(Length::Fixed(320.0))
-                    .trailing_icon(
-                        button::custom(icon_cache_get("edit-clear-symbolic", 16))
-                            .on_press(Message::FindSearchValueChanged(String::new()))
-                            .class(style::Button::Icon)
-                            .into(),
-                    );
+                    // WMDE: 32 px tall like the buttons beside it and the Files search box;
+                    // a clear button with its default padding made the field 42.
+                    .padding([0, space_xxs])
+                    .on_clear(Message::FindSearchValueChanged(String::new()));
             let find_widget = widget::row::with_children(vec![
                 find_input.into(),
                 widget::tooltip(
@@ -2983,12 +2981,8 @@ impl Application for App {
                 .on_input(Message::FindReplaceValueChanged)
                 .on_submit(|_| Message::FindReplace)
                 .width(Length::Fixed(320.0))
-                .trailing_icon(
-                    button::custom(icon_cache_get("edit-clear-symbolic", 16))
-                        .on_press(Message::FindReplaceValueChanged(String::new()))
-                        .class(style::Button::Icon)
-                        .into(),
-                );
+                .padding([0, space_xxs])
+                .on_clear(Message::FindReplaceValueChanged(String::new()));
                 let replace_widget = widget::row::with_children(vec![
                     replace_input.into(),
                     widget::tooltip(
