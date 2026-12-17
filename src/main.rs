@@ -2212,7 +2212,10 @@ impl Application for App {
             }
             Message::OpenFileDialog => {
                 if self.dialog_opt.is_none() {
-                    let mut settings = DialogSettings::new().kind(DialogKind::OpenMultipleFiles);
+                    // WMDE: centred over this window, wherever the window sits.
+                    let mut settings = DialogSettings::new()
+                        .kind(DialogKind::OpenMultipleFiles)
+                        .parent(self.core.main_window_id());
                     if let Some(dir) = self.wmde_dialog_dir() {
                         settings = settings.path(dir);
                     }
@@ -2392,8 +2395,9 @@ impl Application for App {
                             // WMDE: a new document starts where the Open dialog would.
                             None => (String::new(), self.wmde_dialog_dir()),
                         };
-                        let mut settings =
-                            DialogSettings::new().kind(DialogKind::SaveFile { filename });
+                        let mut settings = DialogSettings::new()
+                            .kind(DialogKind::SaveFile { filename })
+                            .parent(self.core.main_window_id());
                         if let Some(path) = path_opt {
                             settings = settings.path(path);
                         }
