@@ -20,7 +20,8 @@ license=('GPL-3.0-only')
 options=('!lto' '!debug')
 # depends: readelf-NEEDED core libs + the libcosmic runtime set (wayland/mesa/fontconfig/
 # freetype2 are dlopen'd by libcosmic at runtime). Verify with namcap.
-depends=('glibc' 'gcc-libs' 'glib2' 'libxkbcommon' 'wayland' 'mesa' 'fontconfig' 'freetype2')
+# noto-fonts: the toolkit embeds no fonts, the interface is drawn with Noto Sans.
+depends=('glibc' 'gcc-libs' 'noto-fonts' 'glib2' 'libxkbcommon' 'wayland' 'mesa' 'fontconfig' 'freetype2')
 optdepends=('wmde-icons-base: WMDE icon theme'
             'polkit: saving files that belong to root (pkexec)')
 # makedepends: same toolchain/libs that build the fork in Docker + glib2.
