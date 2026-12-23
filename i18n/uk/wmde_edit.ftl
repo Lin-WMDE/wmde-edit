@@ -139,7 +139,6 @@ unmappable-characters = Деякі символи не можна записат
 open-failed = Не вдалося відкрити файл
 save-failed = Не вдалося зберегти файл
 save-as-utf8 = Зберегти в UTF-8
-ok = Гаразд
 reopen-with-encoding = Відкрити в кодуванні
 encoding-choice = Кодування
 status-bar = Рядок стану

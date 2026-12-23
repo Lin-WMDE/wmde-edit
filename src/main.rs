@@ -6,12 +6,12 @@ use cosmic::widget::menu::key_bind::KeyBind;
 use cosmic::widget::segmented_button::{Entity, ReorderEvent};
 use cosmic::{
     Application, ApplicationExt, Apply, Element, action,
-    app::{Core, Settings, Task, context_drawer},
+    app::{Core, Settings, Task, WindowType, context_drawer},
     cosmic_config::{self, CosmicConfigEntry},
     cosmic_theme, executor,
     font::Font,
     iced::{
-        self, Alignment, Length, Limits, Subscription,
+        self, Alignment, Length, Size, Subscription,
         advanced::graphics::text::font_system,
         clipboard, event,
         futures::{self, SinkExt},
@@ -190,7 +190,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut settings = Settings::default();
-    settings = settings.size_limits(Limits::NONE.min_width(360.0).min_height(180.0));
+    // WMDE: tabs in the title bar, like Files and Terminal; the menu sits on the strip below it
+    // (see `view`).
+    settings = settings.window_type(WindowType::tabs(
+        Size::new(1024.0, 768.0),
+        Size::new(360.0, 180.0),
+    ));
     settings = settings.exit_on_close(false);
 
     let flags = Flags {
@@ -1464,9 +1469,6 @@ impl Application for App {
     /// Creates the application, and optionally emits command on initialize.
     fn init(mut core: Core, flags: Self::Flags) -> (Self, Task<Self::Message>) {
         core.window.context_is_overlay = false;
-        // WMDE: the tabs variant of the title bar, like Files and Terminal; the menu sits on
-        // the strip below it (see `view`).
-        core.window.title_bar = cosmic::app::TitleBar::Tabs;
         // WMDE: edge-to-edge body, so the menu strip spans the whole window width.
         core.window.content_container = false;
 
@@ -1731,23 +1733,15 @@ impl Application for App {
                 Some(dialog.into())
             }
             DialogPage::OpenFailed(path, message) => Some(
-                widget::dialog()
-                    .title(fl!("open-failed"))
+                widget::alert(fl!("open-failed"), Message::DialogCancel)
                     .body(format!("{}\n\n{}", path.display(), message))
                     .icon(icon::from_name("dialog-error-symbolic").size(64))
-                    .primary_action(
-                        widget::button::suggested(fl!("ok")).on_press(Message::DialogCancel),
-                    )
                     .into(),
             ),
             DialogPage::SaveFailed(message) => Some(
-                widget::dialog()
-                    .title(fl!("save-failed"))
+                widget::alert(fl!("save-failed"), Message::DialogCancel)
                     .body(message.clone())
                     .icon(icon::from_name("dialog-error-symbolic").size(64))
-                    .primary_action(
-                        widget::button::suggested(fl!("ok")).on_press(Message::DialogCancel),
-                    )
                     .into(),
             ),
             DialogPage::Unmappable(entity, encoding, target) => Some(

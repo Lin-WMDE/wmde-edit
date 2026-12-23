@@ -128,7 +128,6 @@ unmappable-characters = Some characters cannot be written in { $encoding }.
 open-failed = Could not open the file
 save-failed = Could not save the file
 save-as-utf8 = Save as UTF-8
-ok = OK
 reopen-with-encoding = Reopen with encoding
 encoding-choice = Encoding
 status-bar = Status bar
