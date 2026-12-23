@@ -8514,7 +8514,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wmde-edit"
-version = "1.12.3"
+version = "1.12.4"
 dependencies = [
  "cosmic-syntax-theme",
  "cosmic-text",
@@ -8542,7 +8542,7 @@ dependencies = [
 
 [[package]]
 name = "wmde-files"
-version = "1.12.3"
+version = "1.12.4"
 dependencies = [
  "anyhow",
  "atomic_float",
