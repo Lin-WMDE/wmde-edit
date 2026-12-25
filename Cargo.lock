@@ -2049,16 +2049,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "filetime"
-version = "0.2.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
-dependencies = [
- "cfg-if",
- "libc",
-]
-
-[[package]]
 name = "find-crate"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8542,7 +8532,7 @@ dependencies = [
 
 [[package]]
 name = "wmde-files"
-version = "1.12.4"
+version = "1.12.5"
 dependencies = [
  "anyhow",
  "atomic_float",
@@ -8550,7 +8540,6 @@ dependencies = [
  "compio",
  "cosmic-client-toolkit",
  "dirs 7.0.0",
- "filetime",
  "fork 0.11.0",
  "gio",
  "glib",
