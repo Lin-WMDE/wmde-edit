@@ -248,15 +248,16 @@ pub fn menu_bar<'a>(
                         MenuItem::Button(fl!("undo"), None, Action::Undo),
                         MenuItem::Button(fl!("redo"), None, Action::Redo),
                         MenuItem::Divider,
+                        // WMDE: a disabled item keeps its action, the shortcut is found by it.
                         if has_selection {
                             MenuItem::Button(fl!("cut"), None, Action::Cut)
                         } else {
-                            MenuItem::ButtonDisabled(fl!("cut"), None, Action::NoOp)
+                            MenuItem::ButtonDisabled(fl!("cut"), None, Action::Cut)
                         },
                         if has_selection {
                             MenuItem::Button(fl!("copy"), None, Action::Copy)
                         } else {
-                            MenuItem::ButtonDisabled(fl!("copy"), None, Action::NoOp)
+                            MenuItem::ButtonDisabled(fl!("copy"), None, Action::Copy)
                         },
                         MenuItem::Button(fl!("paste"), None, Action::Paste),
                         MenuItem::Button(fl!("select-all"), None, Action::SelectAll),
