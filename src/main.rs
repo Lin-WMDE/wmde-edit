@@ -233,6 +233,8 @@ pub enum Action {
     Quit,
     Redo,
     ReopenWithEncoding(usize),
+    ReportProblem,
+    Repository,
     RevertAllChanges,
     Save,
     SaveAsDialog,
@@ -283,6 +285,8 @@ impl Action {
             Self::ReopenWithEncoding(index) => {
                 Message::ReopenWithEncoding(TextEncoding::ALL[*index])
             }
+            Self::ReportProblem => Message::LaunchUrl(ISSUES_URL.to_string()),
+            Self::Repository => Message::LaunchUrl(REPOSITORY_URL.to_string()),
             Self::RevertAllChanges => Message::RevertAllChanges,
             Self::Save => Message::Save(entity_opt),
             Self::SaveAsDialog => Message::SaveAsDialog(entity_opt),
@@ -322,6 +326,11 @@ impl MenuAction for Action {
         self.message(None)
     }
 }
+
+// WMDE: the links of the Help menu and of the About window. Problems of every program of
+// the desktop are reported in one place.
+const REPOSITORY_URL: &str = "https://github.com/Lin-WMDE/wmde-edit";
+const ISSUES_URL: &str = "https://github.com/Lin-WMDE/wmde-desktop/issues";
 
 // WMDE: the D-Bus activation action that hands files to the running notepad.
 const OPEN_ACTION: &str = "open";
@@ -1530,11 +1539,8 @@ impl Application for App {
             .license_url("https://spdx.org/licenses/GPL-3.0-only")
             .developers([("System76", "info@system76.com")])
             .links([
-                (fl!("repository"), "https://github.com/Lin-WMDE/wmde-edit"),
-                (
-                    fl!("support"),
-                    "https://github.com/Lin-WMDE/wmde-edit/issues",
-                ),
+                (fl!("repository"), REPOSITORY_URL),
+                (fl!("support"), ISSUES_URL),
             ]);
 
         let key_binds = key_binds(&flags.config.shortcuts_custom);
